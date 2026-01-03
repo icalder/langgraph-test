@@ -1,1 +1,2 @@
-deno run --allow-env --allow-net=localhost main.ts
+deno run --allow-env --allow-net=localhost --allow-run=/home/itcalde/.nix-profile/bin/kubectl main.ts
+deno run --allow-env --allow-net=localhost --allow-run main.ts

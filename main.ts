@@ -1,34 +1,64 @@
-import { StateGraph, START, END, MessagesAnnotation, Annotation } from "@langchain/langgraph";
+import { StateGraph, START, END, Annotation } from "@langchain/langgraph";
 import { ChatOllama } from "@langchain/ollama";
-import { HumanMessage, AIMessage } from "@langchain/core/messages";
+import { HumanMessage, AIMessage, ToolMessage, BaseMessage } from "@langchain/core/messages";
+import { tool } from "@langchain/core/tools";
+import { ToolNode } from "@langchain/langgraph/prebuilt";
 import z from "zod/v3";
 
-const AgentState = z.object({
-  jokeSubject: z.string(),
-  joke: z.string().optional(),
-  messages: z.array(z.union([z.instanceof(HumanMessage), z.instanceof(AIMessage)])),
-  shouldStop: z.boolean().default(false),
-  // llmCalls: z.number().default(0),
+const kubectl = tool(async ({ args }: { args: string[] }) => {
+    const command = new Deno.Command("kubectl", {
+      args: args,
+    });
+    const { code, stdout, stderr } = await command.output();
+    const output = new TextDecoder().decode(stdout);
+    const error = new TextDecoder().decode(stderr);
+
+    if (code === 0) {
+      return output;
+    } else {
+      return `Error (code ${code}): ${error}`;
+    }
+  }, {
+    name: "kubectl",
+    description: "Execute kubectl commands on a Kubernetes cluster",
+    schema: z.object({
+      args: z.array(z.string()).describe("Arguments for the kubectl command"),
+    }),
+  });
+
+// Define the state using Annotation.Root
+// This allows us to define a reducer for 'messages' that automatically appends new messages
+const AgentState = Annotation.Root({
+  jokeSubject: Annotation<string>(),
+  joke: Annotation<string>(),
+  messages: Annotation<BaseMessage[]> ({
+    reducer: (x, y) => x.concat(y),
+    default: () => [],
+  }),
+  shouldStop: Annotation<boolean>({
+      reducer: (x, y) => y ?? x ?? false,
+      default: () => false,
+  }),
 });
 
 // https://docs.langchain.com/oss/javascript/integrations/chat/ollama
 // ^ includes tool definition examples
 const llm = new ChatOllama({
-  baseUrl: "http://localhost:11434",
-  // baseUrl: "http://localhost:11435",
+  //baseUrl: "http://localhost:11434",
+  baseUrl: "http://localhost:11435",
   //model: "gemma3:12b",
   model: "ministral-3:14b",
 });
 
-// Extract the state type for function signatures
-type AgentStateType = z.infer<typeof AgentState>;
+const tools = [kubectl];
+const llmWithTools = llm.bindTools(tools);
 
-function starting(_state: AgentStateType) {
+function starting(_state: typeof AgentState.State) {
   console.log("Starting the agent...");
   return {};
 }
 
-function getJokeSubject(_state: AgentStateType) {
+function getJokeSubject(_state: typeof AgentState.State) {
   const jokeSubject = prompt("Enter a joke subject: ");
   if (jokeSubject) {
     return { jokeSubject };
@@ -37,17 +67,18 @@ function getJokeSubject(_state: AgentStateType) {
   }
 }
 
-async function generateJoke(state: AgentStateType) {
+async function generateJoke(state: typeof AgentState.State) {
   const prompt = `Tell me a joke about ${state.jokeSubject}`;
   const response = await llm.invoke(prompt);
   const joke = response.content as string;
+  // Return only new messages; the reducer handles the append
   return { 
     joke, 
-    messages: [...state.messages, new HumanMessage(prompt), new AIMessage(joke)] 
+    messages: [new HumanMessage(prompt), new AIMessage(joke)] 
   };
 }
 
-function outputJoke(state: AgentStateType) {
+function outputJoke(state: typeof AgentState.State) {
   if (state.joke) {
     console.log(`Here's your joke: ${state.joke}`);
   } else {
@@ -56,28 +87,35 @@ function outputJoke(state: AgentStateType) {
   return {};  // No state update needed
 }
 
-function getChatInput(state: AgentStateType) {
+function getChatInput(state: typeof AgentState.State) {
   const input = prompt("Enter your message (or 'stop' to end): ");
   if (input?.toLowerCase() === "stop") {
     return { shouldStop: true };
-  } else if (input) {
-    return { messages: [...state.messages, new HumanMessage(input)] };
-  } else {
-    return { messages: [...state.messages, new HumanMessage("")] };
+  }
+  else if (input) {
+    return { messages: [new HumanMessage(input)] };
+  }
+  else {
+    return { messages: [new HumanMessage("")] };
   }
 }
 
-async function generateChatResponse(state: AgentStateType) {
-  const response = await llm.invoke(state.messages);
-  const aiMessage = new AIMessage(response.content as string);
-  console.log(`AI: ${aiMessage.content}`);
-  return { messages: [...state.messages, aiMessage] };
+async function generateChatResponse(state: typeof AgentState.State) {
+  // console.log(`DEBUG: History size: ${state.messages.length}`);
+  const response = await llmWithTools.invoke(state.messages);
+  
+  if (response.content) {
+      console.log(`AI: ${response.content}`);
+  }
+  return { messages: [response] };
 }
 
-function stopping(_state: AgentStateType) {
+function stopping(_state: typeof AgentState.State) {
   console.log("Stopping the agent...");
   return {};
 }
+
+const toolNode = new ToolNode(tools);
 
 const agent = new StateGraph(AgentState)
   .addNode("starting", starting)
@@ -86,14 +124,22 @@ const agent = new StateGraph(AgentState)
   .addNode("outputJoke", outputJoke)
   .addNode("getChatInput", getChatInput)
   .addNode("generateChatResponse", generateChatResponse)
+  .addNode("tools", toolNode)
   .addNode("stopping", stopping)
   .addEdge(START, "starting")
   .addEdge("starting", "getJokeSubject")
   .addEdge("getJokeSubject", "generateJoke")
   .addEdge("generateJoke", "outputJoke")
   .addEdge("outputJoke", "getChatInput")
-  .addConditionalEdges("getChatInput", (state: AgentStateType) => state.shouldStop ? "stopping" : "generateChatResponse")
-  .addEdge("generateChatResponse", "getChatInput")
+  .addConditionalEdges("getChatInput", (state) => state.shouldStop ? "stopping" : "generateChatResponse")
+  .addConditionalEdges("generateChatResponse", (state) => {
+      const lastMessage = state.messages[state.messages.length - 1];
+      if (lastMessage && "tool_calls" in lastMessage && Array.isArray(lastMessage.tool_calls) && lastMessage.tool_calls.length > 0) {
+          return "tools";
+      }
+      return "getChatInput";
+  })
+  .addEdge("tools", "generateChatResponse")
   .addEdge("stopping", END)
   .compile();
 
