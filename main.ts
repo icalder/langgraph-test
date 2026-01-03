@@ -1,9 +1,10 @@
 import { StateGraph, START, END, Annotation } from "@langchain/langgraph";
 import { ChatOllama } from "@langchain/ollama";
-import { HumanMessage, AIMessage, ToolMessage, BaseMessage } from "@langchain/core/messages";
+import { HumanMessage, AIMessage, BaseMessage, trimMessages } from "@langchain/core/messages";
 import { tool } from "@langchain/core/tools";
 import { ToolNode } from "@langchain/langgraph/prebuilt";
 import z from "zod/v3";
+import { encodingForModel } from "js-tiktoken";
 
 const kubectl = tool(async ({ args }: { args: string[] }) => {
     const command = new Deno.Command("kubectl", {
@@ -14,7 +15,10 @@ const kubectl = tool(async ({ args }: { args: string[] }) => {
     const error = new TextDecoder().decode(stderr);
 
     if (code === 0) {
-      return output;
+      if (output.trim().length === 0 && error.trim().length > 0) {
+          return error;
+      }
+      return output || "(No output)";
     } else {
       return `Error (code ${code}): ${error}`;
     }
@@ -52,6 +56,24 @@ const llm = new ChatOllama({
 
 const tools = [kubectl];
 const llmWithTools = llm.bindTools(tools);
+
+// Use js-tiktoken for local token counting to avoid network requests
+const enc = encodingForModel("gpt-4o");
+const tokenCounter = (messages: BaseMessage[]) => {
+  let totalTokens = 0;
+  for (const message of messages) {
+    const content = typeof message.content === "string" ? message.content : JSON.stringify(message.content);
+    totalTokens += enc.encode(content).length;
+  }
+  return totalTokens;
+};
+
+const trimmer = trimMessages({
+  maxTokens: 4000, // Adjust based on your model's context window
+  strategy: "last",
+  tokenCounter: tokenCounter,
+  includeSystem: true,
+});
 
 function starting(_state: typeof AgentState.State) {
   console.log("Starting the agent...");
@@ -102,7 +124,8 @@ function getChatInput(state: typeof AgentState.State) {
 
 async function generateChatResponse(state: typeof AgentState.State) {
   // console.log(`DEBUG: History size: ${state.messages.length}`);
-  const response = await llmWithTools.invoke(state.messages);
+  const trimmedMessages = await trimmer.invoke(state.messages);
+  const response = await llmWithTools.invoke(trimmedMessages);
   
   if (response.content) {
       console.log(`AI: ${response.content}`);
@@ -145,5 +168,6 @@ const agent = new StateGraph(AgentState)
 
 // Learn more at https://docs.deno.com/runtime/manual/examples/module_metadata#concepts
 if (import.meta.main) {
-  await agent.invoke({ messages: [] });
+  // Increase recursion limit to allow for long chat sessions
+  await agent.invoke({ messages: [] }, { recursionLimit: 1000 });
 }

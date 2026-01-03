@@ -6,6 +6,7 @@
     "npm:@langchain/core@^1.1.8": "1.1.8",
     "npm:@langchain/langgraph@^1.0.7": "1.0.7_@langchain+core@1.1.8_zod@4.3.4",
     "npm:@langchain/ollama@^1.1.0": "1.1.0_@langchain+core@1.1.8",
+    "npm:js-tiktoken@^1.0.10": "1.0.21",
     "npm:langchain@^1.2.3": "1.2.3_@langchain+core@1.1.8_zod@4.3.4",
     "npm:zod@^4.3.4": "4.3.4"
   },
@@ -226,6 +227,7 @@
       "npm:@langchain/core@^1.1.8",
       "npm:@langchain/langgraph@^1.0.7",
       "npm:@langchain/ollama@^1.1.0",
+      "npm:js-tiktoken@^1.0.10",
       "npm:langchain@^1.2.3",
       "npm:zod@^4.3.4"
     ]
