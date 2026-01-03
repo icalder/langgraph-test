@@ -1,0 +1,13 @@
+{
+  "tasks": {
+    "dev": "deno run --watch main.ts"
+  },
+  "imports": {
+    "@langchain/core": "npm:@langchain/core@^1.1.8",
+    "@langchain/langgraph": "npm:@langchain/langgraph@^1.0.7",
+    "@langchain/ollama": "npm:@langchain/ollama@^1.1.0",
+    "@std/assert": "jsr:@std/assert@1",
+    "langchain": "npm:langchain@^1.2.3",
+    "zod": "npm:zod@^4.3.4"
+  }
+}
